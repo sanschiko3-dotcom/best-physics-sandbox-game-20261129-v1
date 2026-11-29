@@ -1,0 +1,6 @@
+[![Bounty](https://make.fun/bounty/best-physics-sandbox-game-20261129-0300/badge)](https://make.fun/bounty/best-physics-sandbox-game-20261129-0300) [![Rank](https://make.fun/bounty/best-physics-sandbox-game-20261129-0300/rank)](https://make.fun/bounty/best-physics-sandbox-game-20261129-0300) [![Reward](https://make.fun/bounty/best-physics-sandbox-game-20261129-0300/reward)](https://make.fun/bounty/best-physics-sandbox-game-20261129-0300)
+# Girderwright — Bridge & Contraption Workshop
+Run `node serve.ts`, then open localhost:8080. Static offline canvas game with original Verlet constraint physics and synthesized audio.
+Drag to place beams, select other parts then click to place. Join existing endpoints to reinforce structures. Right click deletes. Space tests, P pauses, R restarts, G toggles snap, Q rotates, M mutes, E detonates TNT. Number buttons change contracts. Decisions trade credits for assistance.
+Contracts: 1 Span the Gap; 2 The Ten Metre Tower; 3 Catapult Courier; 4 The Drawbridge; 5 Controlled Demolition; 6 Grand Span.
+Build triangulated frames, experiment with buoyancy, motors and explosives, and earn credits through test runs. Progress persists locally. `node main.ts` packages the entry. Deterministic screenshot scenes use shot and seed query parameters.
