@@ -1,157 +1,164 @@
+// The workshop's panels: the parts shelf, the three field decisions, the
+// live readouts that refresh every frame, and the contract report card.
+//
+// setupHUD builds the shelf and the decision cards once. hud repaints the
+// readouts every frame. results opens the report card when a contract ends.
+
 import { parts } from './parts.js';
 import { challenges } from './challenges.js';
 
-export function setupHUD(g) {
-  const tools = document.querySelector('#tools');
-  for (const [id, part] of Object.entries(parts)) {
-    const button = document.createElement('button');
-    button.innerHTML = part.name + '<br><b>' + part.cost + ' cr</b>';
-    button.onclick = () => {
-      g.tool = id;
-      document.querySelectorAll('#tools button').forEach(item =>
-        item.classList.remove('active')
-      );
-      button.classList.add('active');
-    };
-    tools.append(button);
-  }
+// The three calls the foreman offers mid-build. Each one has a paid way and
+// a free way; paying spends credits, and either choice settles the matter
+// and takes the card off the board.
+const DECISIONS = [
+  {
+    title: 'Steel reinforcement',
+    cost: 120,
+    paidLabel: 'Reinforce with steel',
+    freeLabel: 'Keep wood',
+    apply(g) {
+      for (const beam of g.world.beams) beam.type = 'steel';
+    },
+  },
+  {
+    title: 'Wind bracing',
+    cost: 90,
+    paidLabel: 'Brace against the wind',
+    freeLabel: 'Risk the gusts',
+    apply(g) {
+      g.braced = true;
+    },
+  },
+  {
+    title: 'Balloon assist',
+    cost: 55,
+    paidLabel: 'Add a balloon',
+    freeLabel: 'Trust gravity',
+    apply(g) {
+      g.world.node(650, 250, 'balloon');
+    },
+  },
+];
 
-  const test = document.createElement('button');
-  test.textContent = '▶ TEST / BUILD';
-  test.onclick = () => {
-    if (g.level === 2) {
-      g.startTest();
-    } else {
-      g.startTest();
-    }
-  };
-  tools.append(test);
-
-  document.querySelector('#decisions').innerHTML =
-    '<small>FOREMAN’S DECISIONS</small>';
-  const decisions = [
-    [
-      'Steel reinforcement · 120 cr',
-      'Keep wood · free',
-      120,
-      () => g.world.beams.forEach(beam => { beam.type = 'steel'; })
-    ],
-    [
-      'Wind bracing · 90 cr',
-      'Risk the gusts · free',
-      90,
-      () => { g.braced = true; }
-    ],
-    [
-      'Balloon assist · 55 cr',
-      'Trust gravity · free',
-      55,
-      () => g.world.node(650, 250, 'balloon')
-    ]
-  ];
-  for (const [paidLabel, freeLabel, cost, action] of decisions) {
-    const box = document.createElement('div');
-    for (const [label, paid] of [[paidLabel, true], [freeLabel, false]]) {
-      const button = document.createElement('button');
-      button.textContent = label;
-      button.style.width = '100%';
-      button.onclick = () => {
-        if (paid && g.credits >= cost) {
-          g.credits -= cost;
-          g.spent += cost;
-          action();
-        }
-        box.remove();
-      };
-      box.append(button);
-    }
-    document.querySelector('#decisions').append(box);
-  }
+function el(tag, text) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  return node;
 }
 
-function medalMark(medal) {
-  if (medal === 'gold') return '★★★';
-  if (medal === 'silver') return '★★☆';
-  if (medal === 'bronze') return '★☆☆';
-  return '☆☆☆';
+export function setupHUD(g) {
+  const shelf = document.querySelector('#tools');
+  shelf.innerHTML = '';
+  for (const [key, part] of Object.entries(parts)) {
+    const button = el('button', `${part.name} · ${part.cost} cr`);
+    button.addEventListener('click', () => {
+      g.tool = key;
+      for (const other of shelf.querySelectorAll('button')) other.classList.remove('active');
+      button.classList.add('active');
+    });
+    if (key === g.tool) button.classList.add('active');
+    shelf.appendChild(button);
+  }
+  const testButton = el('button', 'TEST / BUILD');
+  testButton.addEventListener('click', () => g.startTest());
+  shelf.appendChild(testButton);
+
+  const board = document.querySelector('#decisions');
+  board.innerHTML = '';
+  for (const decision of DECISIONS) {
+    const card = el('div');
+    const heading = el('small', decision.title);
+    const buy = el('button', `${decision.paidLabel} — ${decision.cost} cr`);
+    buy.addEventListener('click', () => {
+      if (g.credits < decision.cost) return;
+      g.credits -= decision.cost;
+      g.spent += decision.cost;
+      decision.apply(g);
+      card.remove();
+    });
+    const pass = el('button', decision.freeLabel);
+    pass.addEventListener('click', () => card.remove());
+    card.append(heading, buy, pass);
+    board.appendChild(card);
+  }
 }
 
 export function hud(g) {
   const challenge = challenges[g.level];
-  const measurement = Number.isFinite(g.measurement) ? g.measurement : 0;
-  const stress = Math.min(
-    99,
-    Math.floor(Math.max(0, ...g.world.beams.map(beam => beam.stress)) * 100)
-  );
-  document.querySelector('#stats').innerHTML =
-    '<h2>◈ ' + g.credits + ' cr &nbsp; ' +
-    (g.playing ? '● LIVE TEST' : '◆ BUILD MODE') +
-    '</h2>' +
-    'TIME ' + g.time.toFixed(1) + 's &nbsp; SCORE ' + (g.score || 0) +
-    '<br>MEASURED ' + measurement.toFixed(1) + ' ' + challenge.unit +
-    '<br><br>PARTS ' +
-    (g.world.beams.length + g.world.nodes.filter(node => node.type !== 'joint').length) +
-    ' &nbsp; STREAK ×' + (1 + Math.floor(g.time / 10)) +
-    ' &nbsp; STRESS ' + stress + '%';
+  const world = g.world;
 
-  const goalRows = challenge.goals.map((goal, index) =>
-    '<li>' + (g.goals[index] ? '☑' : '□') + ' ' + goal + '</li>'
-  ).join('');
-  const bonusRows = challenge.bonus.map((bonus, index) =>
-    '<li>' + (g.bonuses[index] ? '☑' : '◇') + ' ' + bonus + '</li>'
-  ).join('');
-  document.querySelector('#goals').innerHTML =
-    '<small>CONTRACT 0' + (g.level + 1) + ' / 06</small>' +
-    '<h2>' + (g.level + 1) + '. ' + challenge.name + '</h2>' +
-    goalRows +
-    '<hr><small>BONUS OBJECTIVES</small>' +
-    bonusRows +
-    '<hr><b style="color:#eebd78">STORM FRONT ' +
-    Math.max(0, 60 - g.time).toFixed(0) + 's</b>' +
-    '<p>Medals: ' + challenge.medals.bronze + ' / ' +
-    challenge.medals.silver + ' / ' + challenge.medals.gold +
-    ' ' + challenge.unit + '</p>' +
-    '<p>Reward: ' + challenge.reward + ' cr</p>';
+  const worst = world.beams.reduce((top, beam) => Math.max(top, beam.stress || 0), 0);
+  const partCount = world.beams.length + world.nodes.filter((dot) => dot.type !== 'joint').length;
+  const streak = 1 + Math.floor(g.time / 10);
+  const stats = document.querySelector('#stats');
+  stats.innerHTML =
+    `<h2>${g.playing ? 'LIVE TEST' : 'BUILD MODE'}</h2>` +
+    `<div>${g.credits} cr</div>` +
+    `<div>time ${(g.time || 0).toFixed(1)}s · score ${g.score ?? 0}</div>` +
+    `<div>${(g.measurement ?? 0).toFixed(1)} ${challenge.unit}</div>` +
+    `<div>${partCount} parts · streak ${streak}</div>` +
+    `<div>max stress ${Math.min(99, Math.round(worst * 100))}%</div>`;
 
-  document.querySelector('#radio').innerHTML =
-    '<small>◉ MARA / RADIO 04</small><br>“' + challenge.brief + '”';
-  const levelButtons = challenges.map((item, index) =>
-    '<button onclick="window.selectLevel(' + index + ')">' + (index + 1) +
-    '</button>'
-  ).join('');
-  document.querySelector('#controls').innerHTML =
-    'ANGLE ' + Math.round(g.angle * 180 / Math.PI) +
-    '°<br>DRAG to build · Right click delete<br><br>G grid ' +
-    (g.grid ? 'ON' : 'OFF') +
-    ' · Q rotate<br><br>SPACE test · P pause · R reset<br><br>M sound ' +
-    (g.audio.muted ? 'OFF' : 'ON') + '<br><br>' + levelButtons;
+  const stormLeft = Math.max(0, 60 - g.time);
+  const goals = document.querySelector('#goals');
+  goals.innerHTML =
+    `<h2>CONTRACT ${g.level + 1} — ${challenge.name}</h2>` +
+    '<ul>' +
+    challenge.goals.map((goal, i) =>
+      `<li>${g.goals && g.goals[i] ? '✓' : '○'} ${goal}</li>`).join('') +
+    '</ul>' +
+    `<div>Bonus: ` +
+    challenge.bonus.map((extra, i) =>
+      `${g.bonuses && g.bonuses[i] ? '✓' : '○'} ${extra}`).join(' · ') +
+    `</div>` +
+    `<div>Storm in ${stormLeft.toFixed(0)}s</div>` +
+    `<div>Medals: bronze ${challenge.medals.bronze} · silver ${challenge.medals.silver} · gold ${challenge.medals.gold} ${challenge.unit}</div>` +
+    `<div>Reward: ${challenge.reward} cr</div>`;
+
+  const radio = document.querySelector('#radio');
+  radio.innerHTML = `<small>FIELD RADIO</small><div>${challenge.brief}</div>`;
+
+  const degrees = Math.round((g.angle * 180) / Math.PI);
+  const controls = document.querySelector('#controls');
+  controls.innerHTML =
+    `<div>Angle ${degrees}°</div>` +
+    `<div>Drag to build · right-click deletes · G grid · Q rotate · SPACE test · P pause · R reset · M sound on/off</div>` +
+    '<div>' +
+    [0, 1, 2, 3, 4, 5].map((i) => `<button data-level="${i}">${i + 1}</button>`).join('') +
+    '</div>';
+  for (const button of controls.querySelectorAll('button')) {
+    button.addEventListener('click', () => window.selectLevel(Number(button.dataset.level)));
+  }
 }
 
 export function results(g) {
-  const element = document.querySelector('#result');
+  const result = g.challengeResult || {};
   const challenge = challenges[g.level];
-  const result = g.challengeResult;
-  const medal = result?.medal || g.medals[g.level] || 'none';
-  const paid = result?.creditsPaid || 0;
-  const measurement = result?.measurement ?? g.measurement ?? 0;
-  element.style.display = 'block';
-  element.innerHTML =
-    '<small>THE MARA WORKS · CONTRACT REPORT</small>' +
-    '<h2>' + challenge.name + '</h2>' +
-    '<div class="medals">' + medalMark(medal) + '</div>' +
-    '<h2>' + medal.toUpperCase() + ' MEDAL</h2>' +
-    '<p>Measured ' + Number(measurement).toFixed(1) + ' ' +
-    challenge.unit + '.</p>' +
-    '<hr><h2>' + (g.score || 0) + ' POINTS</h2>' +
-    '<p>Credits paid for this challenge: ' + paid + ' cr</p>' +
-    '<button id="next">NEXT CONTRACT →</button>' +
-    '<button id="again">RETURN TO WORKSHOP</button>';
-  document.querySelector('#next').onclick = () => {
-    element.style.display = 'none';
+  const medal = result.medal || g.medals[g.level] || 'none';
+  const stars = medal === 'gold'
+    ? '★★★'
+    : medal === 'silver'
+      ? '★★☆'
+      : medal === 'bronze'
+        ? '★☆☆'
+        : '☆☆☆';
+  const panel = document.querySelector('#result');
+  panel.style.display = 'block';
+  panel.innerHTML =
+    `<div class="medals">${stars}</div>` +
+    `<h2>${challenge.name}</h2>` +
+    `<div>Medal: ${medal}</div>` +
+    `<div>${(result.measurement ?? g.measurement ?? 0).toFixed(1)} ${challenge.unit}</div>` +
+    `<div>${g.score ?? 0} points</div>` +
+    `<div>Paid: ${result.creditsPaid ?? 0} cr</div>` +
+    `<button id="next-contract">NEXT CONTRACT</button>` +
+    `<button id="back-workshop">RETURN TO WORKSHOP</button>`;
+  panel.querySelector('#next-contract').addEventListener('click', () => {
+    panel.style.display = 'none';
     g.select((g.level + 1) % 6);
-  };
-  document.querySelector('#again').onclick = () => {
-    element.style.display = 'none';
+  });
+  panel.querySelector('#back-workshop').addEventListener('click', () => {
+    panel.style.display = 'none';
     g.select(g.level);
-  };
+  });
 }

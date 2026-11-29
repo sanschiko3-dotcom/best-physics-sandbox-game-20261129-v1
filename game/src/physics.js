@@ -1,3 +1,23 @@
+// Girderwright's little physics sandbox: points, sticks and gravity.
+//
+// A node is a point with a memory of where it was (Verlet integration: the
+// difference between now and then is its velocity). A beam is a stick that
+// holds two nodes at the distance they were born with, and complains —
+// through its stress — when it is pulled too far. The workshop's gadgets
+// (the courier cart, the catapult, the drawbridge, the TNT barrels) are all
+// just nodes and beams with a few extra fields hung on them.
+
+const DAMP = 0.994;
+const FALL = 0.14;
+const RISE = -0.13;
+const PASSES = 8;
+const EASE = 0.46;
+const BLAST_REACH = 280;
+const BLAST_PUSH = 28;
+const CHAIN_REACH = 150;
+const BREAK_REACH = 190;
+const TOWER_BREAK_REACH = 320;
+
 export class World {
   constructor() {
     this.nodes = [];
@@ -8,10 +28,15 @@ export class World {
     this.exploded = false;
     this.tntQueue = [];
     this.partSnapped = false;
+    this.cart = null;
+    this.catapult = null;
+    this.drawbridge = null;
+    this.onBreak = null;
+    this.testMode = false;
   }
 
   node(x, y, type = 'joint', fixed = false, options = {}) {
-    const node = {
+    const dot = {
       x,
       y,
       px: x,
@@ -22,28 +47,28 @@ export class World {
       deck: false,
       tower: false,
       r: type === 'joint' ? 4 : 18,
-      ...options
     };
-    this.nodes.push(node);
-    return node;
+    Object.assign(dot, options);
+    this.nodes.push(dot);
+    return dot;
   }
 
   beam(a, b, type = 'wood', options = {}) {
-    const beam = {
+    const stick = {
       a,
       b,
       type,
-      length: Math.hypot(a.x - b.x, a.y - b.y),
+      length: Math.hypot(b.x - a.x, b.y - a.y),
       stress: 0,
       broken: false,
       deck: false,
-      ...options
     };
-    this.beams.push(beam);
-    return beam;
+    Object.assign(stick, options);
+    this.beams.push(stick);
+    return stick;
   }
 
-  burst(x, y, color = '#e0af69') {
+  burst(x, y, color = '#d9c18f') {
     for (let i = 0; i < 18; i++) {
       const angle = i * 2.4;
       this.debris.push({
@@ -52,15 +77,17 @@ export class World {
         vx: Math.sin(angle) * 3,
         vy: Math.cos(angle) * 3,
         life: 70,
-        color
+        color,
       });
     }
   }
 
   releaseCatapult() {
-    if (!this.catapult || this.catapult.released) return false;
-    this.catapult.released = true;
-    const { cargo, arm } = this.catapult;
+    const rig = this.catapult;
+    if (!rig || rig.released) return false;
+    rig.released = true;
+    const cargo = rig.cargo;
+    const arm = rig.arm;
     cargo.released = true;
     cargo.launched = true;
     cargo.launchStartX = cargo.x;
@@ -78,170 +105,198 @@ export class World {
   }
 
   detonateAll() {
-    for (const node of this.nodes) {
-      if (node.type === 'tnt') this.detonate(node);
+    for (const dot of this.nodes) {
+      if (dot.type === 'tnt') this.detonate(dot);
     }
   }
 
+  snapBeam(stick) {
+    stick.broken = true;
+    this.breaks += 1;
+    this.partSnapped = true;
+  }
+
   explode(target) {
+    if (!target || target.ignited) return;
     target.ignited = true;
     this.exploded = true;
-    this.burst(target.x, target.y, '#ff9a4b');
-    for (const node of this.nodes) {
-      const dx = node.x - target.x;
-      const dy = node.y - target.y;
-      const distance = Math.hypot(dx, dy);
-      if (node.type === 'tnt' && !node.ignited && distance < 150) {
-        this.tntQueue.push(node);
-      }
-      if (!node.fixed && node.tower) node.py = node.y - 70;
-      if (node.fixed || distance > 280) continue;
-      const strength = Math.max(0, 28 * (1 - distance / 280));
-      const direction = distance || 1;
-      node.px = node.x - dx / direction * strength;
-      node.py = node.y - dy / direction * strength - strength * 0.7;
+    this.burst(target.x, target.y, '#e07b39');
+
+    for (const dot of this.nodes) {
+      if (dot.type !== 'tnt' || dot.ignited) continue;
+      const gap = Math.hypot(dot.x - target.x, dot.y - target.y);
+      if (gap < CHAIN_REACH) this.tntQueue.push(dot);
     }
-    for (const beam of this.beams) {
-      if (beam.broken) continue;
-      const nearA = Math.hypot(beam.a.x - target.x, beam.a.y - target.y) < 190;
-      const nearB = Math.hypot(beam.b.x - target.x, beam.b.y - target.y) < 190;
-      const towerBeam = beam.a.tower || beam.b.tower;
-      if (nearA || nearB || towerBeam || (towerBeam &&
-          Math.hypot((beam.a.x + beam.b.x) / 2 - target.x,
-            (beam.a.y + beam.b.y) / 2 - target.y) < 320)) {
-        beam.broken = true;
-        this.breaks++;
-        this.partSnapped = true;
+
+    for (const dot of this.nodes) {
+      if (dot === target) continue;
+      if (dot.tower) dot.py = dot.y - 70;
+      if (dot.fixed) continue;
+      const dx = dot.x - target.x;
+      const dy = dot.y - target.y;
+      const gap = Math.hypot(dx, dy);
+      if (gap >= BLAST_REACH || gap === 0) continue;
+      const push = BLAST_PUSH * (1 - gap / BLAST_REACH);
+      dot.px -= (dx / gap) * push;
+      dot.py -= (dy / gap) * push + push * 0.7;
+    }
+
+    for (const stick of this.beams) {
+      if (stick.broken) continue;
+      const nearA = Math.hypot(stick.a.x - target.x, stick.a.y - target.y);
+      const nearB = Math.hypot(stick.b.x - target.x, stick.b.y - target.y);
+      const midX = (stick.a.x + stick.b.x) / 2;
+      const midY = (stick.a.y + stick.b.y) / 2;
+      const midGap = Math.hypot(midX - target.x, midY - target.y);
+      const towerStick = stick.a.tower && stick.b.tower;
+      if (nearA < BREAK_REACH || nearB < BREAK_REACH || (towerStick && midGap < TOWER_BREAK_REACH)) {
+        this.snapBeam(stick);
       }
     }
   }
 
   step(dt) {
-    while (this.tntQueue.length) this.explode(this.tntQueue.shift());
+    while (this.tntQueue.length > 0) {
+      this.explode(this.tntQueue.shift());
+    }
 
-    if (this.drawbridge?.triggered) {
-      this.drawbridge.progress = Math.min(1, this.drawbridge.progress + dt * 0.55);
-      const progress = this.drawbridge.progress;
-      for (const [node, target] of this.drawbridge.targets) {
-        node.x += (target.x - node.x) * 0.18;
-        node.y += (target.y - node.y) * 0.18;
+    const bridge = this.drawbridge;
+    if (bridge && bridge.triggered) {
+      bridge.progress = Math.min(1, bridge.progress + dt * 0.55);
+      for (const [dot, goal] of bridge.targets) {
+        dot.x += (goal.x - dot.x) * 0.18;
+        dot.y += (goal.y - dot.y) * 0.18;
       }
     }
 
-    for (const node of this.nodes) {
-      if (node.fixed || node.kinematic) continue;
-      const vx = (node.x - node.px) * 0.994;
-      const vy = (node.y - node.py) * 0.994;
-      node.px = node.x;
-      node.py = node.y;
-      node.x += vx + (node.driveSpeed || 0);
-      node.y += vy + (node.type === 'balloon' ? -0.13 : 0.14);
-      if (node === this.cart && node.x >= 930) {
-        node.x = 930;
-        node.px = 930;
+    for (const dot of this.nodes) {
+      if (dot.fixed || dot.kinematic) continue;
+      const vx = (dot.x - dot.px) * DAMP;
+      const vy = (dot.y - dot.py) * DAMP;
+      dot.px = dot.x;
+      dot.py = dot.y;
+      dot.x += vx + (dot.driveSpeed || 0);
+      dot.y += vy + (dot.type === 'balloon' ? RISE : FALL);
+    }
+
+    const cart = this.cart;
+    if (cart) {
+      if (cart.x >= 930) {
+        cart.x = 930;
+        cart.px = 930;
       }
-      if (node.x < 10 || node.x > 1270) {
-        node.x = Math.max(10, Math.min(1270, node.x));
+      if (cart.x < 10) cart.x = 10;
+      if (cart.x > 1270) cart.x = 1270;
+      const riding = this.beams.some((stick) => {
+        if (stick.broken || !stick.deck) return false;
+        const lo = Math.min(stick.a.x, stick.b.x) - 20;
+        const hi = Math.max(stick.a.x, stick.b.x) + 20;
+        return cart.x >= lo && cart.x <= hi;
+      });
+      if (riding && cart.y > 560) {
+        cart.y = 560;
+        cart.py = 560;
       }
-      if (node === this.cart) {
-        const deckUnderCart = this.beams.some(beam => {
-          if (beam.broken || !beam.deck) return false;
-          const left = Math.min(beam.a.x, beam.b.x) - 20;
-          const right = Math.max(beam.a.x, beam.b.x) + 20;
-          return node.x >= left && node.x <= right;
-        });
-        if (deckUnderCart && node.y > 560) {
-          node.y = 560;
-          node.py = 560;
-        }
-      }
-      const floor = node.tower || node.type === 'crate' || node.type === 'tnt'
+    }
+
+    for (const dot of this.nodes) {
+      if (dot.fixed || dot.kinematic) continue;
+      const floorY = dot.tower || dot.type === 'crate' || dot.type === 'tnt'
         ? 645
-        : node.x < 310 ? 511 : node.x > 930 ? 476 : 645;
-      if (node.y > floor) {
-        node.y = floor;
-        node.py = node.y + vy * 0.25;
-        node.px = node.x - vx * 0.9;
-      }
+        : dot.x < 310 ? 511 : dot.x > 930 ? 476 : 645;
+      if (dot.y <= floorY) continue;
+      const vx = dot.x - dot.px;
+      const vy = dot.y - dot.py;
+      dot.y = floorY;
+      dot.py = floorY + vy * 0.25;
+      dot.px = dot.x - vx * 0.9;
     }
 
-    for (let iteration = 0; iteration < 8; iteration++) {
-      for (const beam of this.beams) {
-        if (beam.broken) continue;
-        const dx = beam.b.x - beam.a.x;
-        const dy = beam.b.y - beam.a.y;
-        const distance = Math.hypot(dx, dy) || 1;
-        const strain = (distance - beam.length) / beam.length;
-        beam.stress = Math.max(Math.abs(strain) * 7, beam.stress * 0.985);
-        if (beam.type === 'rope' && strain < 0) continue;
-        if (beam.type === 'spring') {
-          const force = strain * 0.9;
-          if (!beam.a.fixed && !beam.a.kinematic) {
-            beam.a.x += dx / distance * force;
-            beam.a.y += dy / distance * force;
+    for (let pass = 0; pass < PASSES; pass++) {
+      for (const stick of this.beams) {
+        if (stick.broken) continue;
+        const dx = stick.b.x - stick.a.x;
+        const dy = stick.b.y - stick.a.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist === 0) continue;
+        const strain = (dist - stick.length) / stick.length;
+        stick.stress = Math.max(Math.abs(strain) * 7, stick.stress * 0.985);
+        if (stick.type === 'rope' && strain < 0) continue;
+        if (stick.type === 'spring') {
+          const pull = strain * 0.9;
+          const ux = dx / dist;
+          const uy = dy / dist;
+          if (!stick.a.fixed && !stick.a.kinematic) {
+            stick.a.px -= ux * pull;
+            stick.a.py -= uy * pull;
           }
-          if (!beam.b.fixed && !beam.b.kinematic) {
-            beam.b.x -= dx / distance * force;
-            beam.b.y -= dy / distance * force;
+          if (!stick.b.fixed && !stick.b.kinematic) {
+            stick.b.px += ux * pull;
+            stick.b.py += uy * pull;
           }
-          continue;
         }
-        const limit = beam.type === 'steel' ? 0.5 : 0.32;
+        const limit = stick.type === 'steel' ? 0.5 : 0.32;
         if (Math.abs(strain) > limit) {
-          beam.broken = true;
-          this.breaks++;
-          this.partSnapped = true;
-          this.onBreak?.(beam);
-          this.burst(beam.a.x, beam.a.y);
+          this.snapBeam(stick);
+          if (this.onBreak) this.onBreak();
+          this.burst(stick.a.x, stick.a.y);
           continue;
         }
-        const force = (distance - beam.length) / distance * 0.46;
-        const ax = dx * force;
-        const ay = dy * force;
-        if (!beam.a.fixed && !beam.a.kinematic) {
-          beam.a.x += ax;
-          beam.a.y += ay;
+        const shift = EASE * (dist - stick.length) / dist;
+        const ox = dx * shift;
+        const oy = dy * shift;
+        if (!stick.a.fixed && !stick.a.kinematic) {
+          stick.a.x += ox;
+          stick.a.y += oy;
         }
-        if (!beam.b.fixed && !beam.b.kinematic) {
-          beam.b.x -= ax;
-          beam.b.y -= ay;
-        }
-      }
-    }
-
-    for (const node of this.nodes) {
-      if (node.fixed || node.kinematic || node.type === 'joint' ||
-          node.type === 'balloon') continue;
-      for (const beam of this.beams) {
-        if (beam.broken || beam.a === node || beam.b === node) continue;
-        const dx = beam.b.x - beam.a.x;
-        const dy = beam.b.y - beam.a.y;
-        const denominator = dx * dx + dy * dy || 1;
-        const t = Math.max(0, Math.min(1,
-          ((node.x - beam.a.x) * dx + (node.y - beam.a.y) * dy) / denominator));
-        const x = beam.a.x + dx * t;
-        const y = beam.a.y + dy * t;
-        const distance = Math.hypot(node.x - x, node.y - y);
-        if (distance < node.r + 4 && distance > 0) {
-          const force = (node.r + 4 - distance) / distance;
-          node.x += (node.x - x) * force;
-          node.y += (node.y - y) * force;
-          if (!beam.a.fixed && !beam.a.kinematic) beam.a.y += 0.12;
-          if (!beam.b.fixed && !beam.b.kinematic) beam.b.y += 0.12;
+        if (!stick.b.fixed && !stick.b.kinematic) {
+          stick.b.x -= ox;
+          stick.b.y -= oy;
         }
       }
     }
 
-    if (this.catapult?.released && this.catapult.cargo.y >= 625) {
-      this.catapult.cargo.landed = true;
-      this.catapult.cargo.launched = false;
+    for (const dot of this.nodes) {
+      if (dot.fixed || dot.kinematic || dot.type === 'joint' || dot.type === 'balloon') continue;
+      for (const stick of this.beams) {
+        if (stick.broken) continue;
+        const abx = stick.b.x - stick.a.x;
+        const aby = stick.b.y - stick.a.y;
+        const len2 = abx * abx + aby * aby;
+        if (len2 === 0) continue;
+        let t = ((dot.x - stick.a.x) * abx + (dot.y - stick.a.y) * aby) / len2;
+        t = Math.max(0, Math.min(1, t));
+        const cx = stick.a.x + abx * t;
+        const cy = stick.a.y + aby * t;
+        const ddx = dot.x - cx;
+        const ddy = dot.y - cy;
+        const gap = Math.hypot(ddx, ddy);
+        const clearance = dot.r + 4;
+        if (gap >= clearance || gap === 0) continue;
+        const push = clearance - gap;
+        dot.x += (ddx / gap) * push;
+        dot.y += (ddy / gap) * push;
+        if (!stick.a.fixed && !stick.a.kinematic) stick.a.y += 0.12;
+        if (!stick.b.fixed && !stick.b.kinematic) stick.b.y += 0.12;
+      }
     }
 
-    this.debris = this.debris.filter(piece => --piece.life > 0);
-    for (const piece of this.debris) {
-      piece.x += piece.vx;
-      piece.y += piece.vy;
-      piece.vy += 0.1;
+    const rig = this.catapult;
+    if (rig && rig.released && rig.cargo && rig.cargo.y >= 625) {
+      rig.cargo.landed = true;
+      rig.cargo.launched = false;
+    }
+
+    for (let i = this.debris.length - 1; i >= 0; i--) {
+      const speck = this.debris[i];
+      speck.life -= 1;
+      if (speck.life <= 0) {
+        this.debris.splice(i, 1);
+        continue;
+      }
+      speck.x += speck.vx;
+      speck.y += speck.vy;
+      speck.vy += 0.1;
     }
   }
 }
