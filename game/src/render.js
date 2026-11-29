@@ -49,6 +49,17 @@ export function render(g){
   c.lineTo(930,585);
   c.stroke();
   c.setLineDash([]);
+  if ((g.level === 1 || g.level === 4) && g.towerHeightLine) {
+    c.strokeStyle = '#e8bc7277';
+    c.setLineDash([8, 8]);
+    c.beginPath();
+    c.moveTo(430, g.towerHeightLine);
+    c.lineTo(790, g.towerHeightLine);
+    c.stroke();
+    c.setLineDash([]);
+    c.fillStyle = '#e8bc72';
+    c.fillText('10 m MARK', 435, g.towerHeightLine - 8);
+  }
   c.fillStyle='#c3cfb8';
   c.font='12px monospace';
   c.fillText('←────────── 12.0 m / RAVINE 04 ──────────→',435,605);
